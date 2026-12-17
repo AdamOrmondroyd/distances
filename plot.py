@@ -1,5 +1,21 @@
-import sys
+"""Flexknot w(a) and w(z) reconstructions with D_KL, evidences, and a corner plot.
+
+Each figure is a named preset (see PRESETS at the bottom), e.g.
+
+    python plot.py dovekie --n 20
+    python plot.py polychord_vs_blackjax --n 20 --single --chains /elsewhere/chains
+
+Runs can be drawn overlaid (one w(a) and one w(z) panel) or stacked (one row
+per run, stacked=True in plot()). Figures are saved to plots/<preset>/.
+
+The PolyChord presets expect the local names <name>/<name>_wide_<i>; the
+paper 3 Zenodo record has the same files as <name>/<name>_<i>.
+
+Merged from plot.py and plot_dovekie.py (Dec 2026); older one-off figures are
+in the git history of this file as commented-out calls in __main__.
+"""
 from pathlib import Path
+import fire
 import numpy as np
 from scipy.special import logsumexp
 from matplotlib import pyplot as plt
@@ -12,10 +28,23 @@ from pypolychord.output import PolyChordOutput
 from common import flexknotparamnames
 from flexknot import FlexKnot
 from alpha_plot import alpha_plot
+from collections import namedtuple
 
 
-def collect_chains(name, n, single=False, cobaya=False, dodgy_wcdm=False, zenodo=False, suffix=""):
-    """Returns idx, ns, nss, pcs, prior"""
+aclogZ = namedtuple("aclogZ", ["logZ", "logZerr"])
+
+
+def collect_chains(name, n, single=False, cobaya=False, dodgy_wcdm=False, zenodo=False, suffix="", jesi=False,
+                   chains="chains"):
+    """Returns idx, ns, nss, pcs, prior
+
+    Chain layouts, all under `chains`:
+    - default:    <name>_<i>                  (PolyChord)
+    - zenodo:     <name>/<name><suffix>_<i>   (PolyChord)
+    - jesi:       <name>/wcdm, <name>/flexknot_n=<i>  (jesi CSV)
+    - dodgy_wcdm: <name>_<i>, with <name>_test_1 for wCDM
+    - cobaya:     absolute paths on the cluster
+    """
     if single:
         idx = [n]
     else:
@@ -24,14 +53,25 @@ def collect_chains(name, n, single=False, cobaya=False, dodgy_wcdm=False, zenodo
         nss = [read_chains(f"/home/ano23/dp/desi/chains/nonlinear_pk_v{i}/{name}/{name}_polychord_raw/{name}") for i in idx]
         pcs = [PolyChordOutput(f"/home/ano23/dp/desi/chains/nonlinear_pk_v{i}/{name}/{name}_polychord_raw", name) for i in idx]
     elif dodgy_wcdm:
-        nss = [read_chains(f"chains/{name}_{i}" if i != 1 else f"chains/{name}_test_{i}") for i in idx]
-        pcs = [PolyChordOutput("chains", f"{name}_{i}" if i != 1 else f"{name}_test_{i}")for i in idx]
+        nss = [read_chains(f"{chains}/{name}_{i}" if i != 1 else f"{chains}/{name}_test_{i}") for i in idx]
+        pcs = [PolyChordOutput(chains, f"{name}_{i}" if i != 1 else f"{name}_test_{i}")for i in idx]
     elif zenodo:
-        nss = [read_chains(f"chains/{name}/{name}{suffix}_{i}") for i in idx]
-        pcs = [PolyChordOutput("chains", f"{name}/{name}{suffix}_{i}") for i in idx]
+        nss = [read_chains(f"{chains}/{name}/{name}{suffix}_{i}") for i in idx]
+        pcs = [PolyChordOutput(chains, f"{name}/{name}{suffix}_{i}") for i in idx]
+    elif jesi:
+        if not single:
+            nss = [read_chains(f"{chains}/{name}/wcdm")]
+            nss += [read_chains(f"{chains}/{name}/flexknot_n={i}") for i in idx[1:]]
+        else:
+            nss = [read_chains(f"{chains}/{name}/flexknot_n={i}") for i in idx]
+        for i in range(len(nss)):
+            if "wn-1" in nss[i]:
+                nss[i]['wn'] = nss[i]['wn-1']
+        _logZs = [_ns.logZ(nsamples=1000) for _ns in nss]
+        pcs = [aclogZ(logZ=logZ.mean(), logZerr=logZ.std()) for logZ in _logZs]
     else:
-        nss = [read_chains(f"chains/{name}_{i}") for i in idx]
-        pcs = [PolyChordOutput("chains", f"{name}_{i}") for i in idx]
+        nss = [read_chains(f"{chains}/{name}_{i}") for i in idx]
+        pcs = [PolyChordOutput(chains, f"{name}_{i}") for i in idx]
     if single:
         ns = nss[0]
         prior = ns.prior()
@@ -44,6 +84,7 @@ def collect_chains(name, n, single=False, cobaya=False, dodgy_wcdm=False, zenodo
 
 def plot_samples_dkl(f, x, ns, prior, ax, color='C0', log=False, max_alpha=1.0,
                      **kwargs):
+    # needs fgivenx's skillissue branch, where plot_lines returns the samples
     fsamps = plot_lines(f, x, ns, weights=ns.get_weights(),
                         ax=ax[0], color=color)
     mean = np.mean(fsamps, axis=-1)
@@ -51,6 +92,7 @@ def plot_samples_dkl(f, x, ns, prior, ax, color='C0', log=False, max_alpha=1.0,
 
     if "cache" in kwargs:
         kwargs['prior_cache'] = kwargs['cache'] + "_prior"
+    ax[1].autoscale(axis='y')  # undo the previous run's set_ylim, so overlaid runs fit
     dkl = plot_dkl(f, x, ns, prior_samples=prior,
                    weights=ns.get_weights(), ax=ax[1], color=color, **kwargs)
     alpha_plot(x, mean, sigma, ax[0], color, dkl,
@@ -84,7 +126,8 @@ def corner_plot(ns, cols, ax, color='C0'):
 
 
 def bayes_and_tension(name, n, idx, pcs, fig, ax, label=None, color='C0',
-                      tension=False, cobaya=False, zenodo=False):
+                      tension=False, cobaya=False, zenodo=False, jesi=False,
+                      chains="chains"):
     ax[0].set_xlabel("$n$", fontsize='x-large')
     ax[0].set_ylabel(r"$\log{Z_n}$", fontsize='x-large')
 
@@ -97,15 +140,21 @@ def bayes_and_tension(name, n, idx, pcs, fig, ax, label=None, color='C0',
     try:
         if cobaya:
             lcdm = PolyChordOutput(f"/home/ano23/dp/desi/chains/nonlinear_pk_0/{name}/{name}_polychord_raw", name)
+        elif jesi:
+            lcdm = read_chains(f"{chains}/{name}/lcdm")
         else:
-            lcdm = PolyChordOutput("chains", f"{name}/{name}_lcdm" if zenodo else f"{name}_lcdm")
+            lcdm = PolyChordOutput(chains, f"{name}/{name}_lcdm" if zenodo else f"{name}_lcdm")
         # pclogZs -= lcdm.logZ
         # pclogZerrs = np.sqrt(pclogZerrs**2 + lcdm.logZerr**2)
         ax[0].set_ylabel(r"$\log Z_n$",  # -\log Z_{\Lambda\text{CDM}}$",
                          fontsize='x-large')
+        logZtot = logsumexp(pclogZs) - np.log(n)
+        partials = np.e**(pclogZs - logsumexp(pclogZs))
+        logZtoterr = (np.sum((partials * pclogZerrs)**2))**(0.5)
+        print(f"logZ = {logZtot} \\pm {logZtoterr}")
         # logR = logsumexp(pclogZs) - np.log(n)
         # partials = np.e**(pclogZs - logsumexp(pclogZs))
-        # logRerr = (np.sum((partials * pclogZs)**2)
+        # logRerr = (np.sum((partials * pclogZerrs)**2)
         #            + lcdm.logZerr**2)**(0.5)
         # ax[0].set_title("Bayes factors",
         #                 # f"\n$\\log Z_\\mathrm{{flexknot}}"
@@ -117,21 +166,29 @@ def bayes_and_tension(name, n, idx, pcs, fig, ax, label=None, color='C0',
         # label = f"{label}\n($\\log Z = {logR:.2f} \\pm {logRerr:.2f}$)"
         ax[0].set_xticks(idx[4::5])
         ax[0].set_xticks(idx, minor=True)
-        ax[0].axhline(lcdm.logZ, color=color, linestyle='--')
-        ax[0].text(n-2, lcdm.logZ+0.1, r'$\Lambda$CDM', color=color)
+        if jesi:
+            lcdmlogZ = lcdm.logZ()
+            lcdmlogZerr = lcdm.logZ(nsamples=1000).std()
+        else:
+            lcdmlogZ = lcdm.logZ
+            lcdmlogZerr = lcdm.logZerr
+        ax[0].axhline(lcdmlogZ, color=color, linestyle='--', xmin=2.7/20)
+        ax[0].fill_between([0, idx[-1]+1], [lcdmlogZ+lcdmlogZerr]*2, [lcdmlogZ-lcdmlogZerr]*2, color=color, alpha=0.4)
+        ax[0].text(0.5, lcdmlogZ-0.025, r'$\Lambda$CDM', color=color, verticalalignment='center')
+        ax[0].set_xlim(idx[0]-1, idx[-1]+1)
     except FileNotFoundError:
         print("LCDM file not found :(")
     ax[0].errorbar(idx, pclogZs, yerr=pclogZerrs,
                    label=label,
                    marker='+', linestyle='None',
                    color=color)
-    # plot tensions
+    # plot tensions (old layout: tensions/<name>_logRi.npy and <name>/<name>_lcdm chains)
     if tension:
         a, b = name.split('_')
         logRi = np.load(f"tensions/{name}_logRi.npy")
-        nsa = read_chains(f"chains/{a}/{a}_lcdm")
-        nsb = read_chains(f"chains/{b}/{b}_lcdm")
-        nsab = read_chains(f"chains/{name}/{name}_lcdm")
+        nsa = read_chains(f"{chains}/{a}/{a}_lcdm")
+        nsb = read_chains(f"{chains}/{b}/{b}_lcdm")
+        nsab = read_chains(f"{chains}/{name}/{name}_lcdm")
 
         logRlcdm = nsab.stats(nsamples=1000).logZ - (
             nsa.stats(nsamples=1000).logZ + nsb.stats(nsamples=1000).logZ)
@@ -148,19 +205,30 @@ def bayes_and_tension(name, n, idx, pcs, fig, ax, label=None, color='C0',
 def plot(name, n, single, cobaya, fig=None, ax=None,
          color='C1', label=None, cols=None, dodgy_wcdm=False,
          tension=False, lower_a=0., zenodo=False, upper_w=0,
-         suffix=""):
+         suffix="", row=0, jesi=False, stacked=False, chains="chains"):
+    """Plot one run. Pass fig, ax back in to add further runs to the same figure.
+
+    stacked: give each run its own w(a) and w(z) row (two rows; the run's row
+    is `row`), instead of overlaying them. Set when the figure is created.
+    """
     params = flexknotparamnames(n, tex=False)
 
     idx, ns, nss, pcs, prior = collect_chains(name, n, single, cobaya,
-                                              dodgy_wcdm, zenodo, suffix=suffix)
+                                              dodgy_wcdm, zenodo, suffix=suffix, jesi=jesi,
+                                              chains=chains)
+    if "delta_mb" in ns: print(f"delta_mb {ns.delta_mb.mean()} \\pm {ns.delta_mb.std()}")
     ns_comp = ns.compress(1000)
     prior_comp = prior.compress(1000)
 
+    if 'h0rd' in ns:
+        ns["H0rd"] = ns.h0rd
+        ns.set_label("H0rd", r"$H_0r_\mathrm{d}$")
     if "rdrag" in ns and "H0" in ns:
         ns["H0rd"] = ns.rdrag * ns.H0
         ns.set_label("H0rd", r"$H_0r_\mathrm{d}$")
     if "omegam" in ns:
         ns = ns.rename(columns={"omegam": "Omegam"})
+        ns.set_label("Omegam", r"$\Omega_\mathrm{m}$")
 
     if cols is None:
         cols = ['Omegam']
@@ -168,48 +236,60 @@ def plot(name, n, single, cobaya, fig=None, ax=None,
             if col in ns:
                 cols.append(col)
 
-    if fig is None:
-        fig = plt.figure(figsize=(12, 12))
-        gs = gridspec.GridSpec(2, 2)
+    new_fig = fig is None
+    if new_fig:
+        nrows = 2 if stacked else 1
+        if stacked:
+            fig = plt.figure(figsize=(12, 16))
+            gs = gridspec.GridSpec(2, 2, height_ratios=[10, 6])
+        else:
+            fig = plt.figure(figsize=(12, 12))
+            gs = gridspec.GridSpec(2, 2)
+        anesthetic_axes = make_2d_axes(cols, fig=fig, subplot_spec=gs[1, 0])[1]
+    else:
+        anesthetic_axes = ax[2]
 
-        # add 2x1 gridspec to top left
-        top_left = gridspec.GridSpecFromSubplotSpec(2, 1,
+    corner_plot(ns, cols, anesthetic_axes, color=color)
+    if new_fig:
+
+        # w(a) rows + D_KL top left, w(z) rows + D_KL top right
+        top_left = gridspec.GridSpecFromSubplotSpec(nrows+1, 1,
                                                     subplot_spec=gs[0, 0],
                                                     hspace=0.1,
-                                                    height_ratios=[1, 0.5])
+                                                    height_ratios=[1]*nrows + [0.5])
         if tension:
             top_right = gridspec.GridSpecFromSubplotSpec(2, 1,
-                                                         subplot_spec=gs[0, 1],
+                                                         subplot_spec=gs[1, 1],
                                                          hspace=0.1,
                                                          height_ratios=[3, 2])
             ax_logR = fig.add_subplot(top_right[1])
-        bottom_right = gridspec.GridSpecFromSubplotSpec(2, 1,
-                                                        subplot_spec=gs[1, 1],
+        bottom_right = gridspec.GridSpecFromSubplotSpec(nrows+1, 1,
+                                                        subplot_spec=gs[0, 1],
                                                         hspace=0.1,
-                                                        height_ratios=[1, 0.5])
-        ax_dkl = fig.add_subplot(top_left[1])
-        ax_zkl = fig.add_subplot(bottom_right[1])
+                                                        height_ratios=[1]*nrows + [0.5])
+        ax_dkl = fig.add_subplot(top_left[nrows])
+        ax_zkl = fig.add_subplot(bottom_right[nrows])
         ax = [
             [
-                fig.add_subplot(top_left[0], sharex=ax_dkl),
+                *[fig.add_subplot(top_left[r], sharex=ax_dkl) for r in range(nrows)],
                 ax_dkl,
             ],
             [
                 fig.add_subplot(top_right[0], sharex=ax_logR),
                 ax_logR,
-            ] if tension else [fig.add_subplot(gs[0, 1])],
-            make_2d_axes(cols, fig=fig, subplot_spec=gs[1, 0])[1]
-            if len(cols) > 1 else
-            fig.add_subplot(gs[1, 0]),
+            ] if tension else [fig.add_subplot(gs[1, 1])],
+            anesthetic_axes,
             [
-                fig.add_subplot(bottom_right[0], sharex=ax_zkl),
+                *[fig.add_subplot(bottom_right[r], sharex=ax_zkl) for r in range(nrows)],
                 ax_zkl,
             ],
         ]
-        plt.setp(ax[0][0].get_xticklabels(), visible=False)
+        for r in range(nrows):
+            plt.setp(ax[0][r].get_xticklabels(), visible=False)
         if tension:
             plt.setp(ax[1][0].get_xticklabels(), visible=False)
-        plt.setp(ax[3][0].get_xticklabels(), visible=False)
+        for r in range(nrows):
+            plt.setp(ax[3][r].get_xticklabels(), visible=False)
 
     fk = FlexKnot(lower_a, 1)
 
@@ -220,49 +300,49 @@ def plot(name, n, single, cobaya, fig=None, ax=None,
     x = np.linspace(lower_a, 1, 100)
     plot_samples_dkl(
         f, x, ns_comp[params], prior_comp[params],
-        ax[0], color=color, max_alpha=0.9,
+        [ax[0][row], ax[0][-1]],
+        color=color, max_alpha=0.9,
 
     )
-    ax[0][0].axhline(-1, color='k', linestyle='--')
-    ax[0][1].set_xlabel("$a$", fontsize='x-large')
-    ax[0][1].set_ylabel(r"$D_\mathrm{KL}(\mathcal{P}||\pi)$",
+    ax[0][row].axhline(-1, color='k', linestyle='--')
+    ax[0][-1].set_xlabel("$a$", fontsize='x-large')
+    ax[0][-1].set_ylabel(r"$D_\mathrm{KL}(\mathcal{P}||\pi)$",
                         fontsize='x-large')
-    ax[0][0].set_ylabel("$w(a)$", fontsize='x-large')
-    ax[0][0].set(xlim=(0, 1), ylim=(-3, upper_w))
+    ax[0][row].set_ylabel("$w(a)$", fontsize='x-large')
+    ax[0][row].set(xlim=(0, 1), ylim=(-3, upper_w))
     # ax[0][1].set_ylim(top=1.4)
 
-    corner_plot(ns, cols, ax[2], color=color)
     for _ax in fig.axes:
         _ax.tick_params(labelsize='large')
 
     if not single:
         bayes_and_tension(name, n, idx, pcs, fig, ax[1], label=label,
                           color=color, tension=tension, cobaya=cobaya,
-                          zenodo=zenodo)
+                          zenodo=zenodo, jesi=jesi, chains=chains)
 
         if label is not None:
-            ax[1][0].legend(fontsize='medium', frameon=True, framealpha=0.5)
+            ax[1][0].legend(fontsize='medium', frameon=True, framealpha=0.5, loc="upper right")
     else:
         from PIL import Image
-        ax[1].imshow(np.asarray(Image.open("why_is_it_empty.png")),
-                     origin='lower', extent=(0, 1, 0, 1))
+        ax[1][0].imshow(np.asarray(Image.open("why_is_it_empty.png")),
+                        origin='lower', extent=(0, 1, 0, 1))
 
     def fz(z, theta):
         theta = theta[~np.isnan(theta)]
         return fk(1/(1+z), theta)
 
     z = np.logspace(-3, np.log10(2.5), 100)
-    plot_samples_dkl(fz, z, ns_comp[params], prior_comp[params], ax[3],
+    plot_samples_dkl(fz, z, ns_comp[params], prior_comp[params], [ax[3][row], ax[3][-1]],
                      max_alpha=0.9,
                      color=color, log=True)
-    ax[3][1].set_xlabel("$z$", fontsize='x-large')
-    ax[3][0].set_ylabel("$w(z)$", fontsize='x-large')
-    ax[3][0].set(xlim=(min(z), max(z)), ylim=(-3, upper_w), xscale='log')
+    ax[3][-1].set_xlabel("$z$", fontsize='x-large')
+    ax[3][row].set_ylabel("$w(z)$", fontsize='x-large')
+    ax[3][row].set(xlim=(min(z), max(z)), ylim=(-3, upper_w), xscale='log')
 
-    ax[3][1].set_ylabel(r"$D_\mathrm{KL}(\mathcal{P}||\pi)$",
+    ax[3][-1].set_ylabel(r"$D_\mathrm{KL}(\mathcal{P}||\pi)$",
                         fontsize='x-large')
     # ax[3][1].set_ylim(top=1.4)
-    ax[3][0].axhline(-1, color='k', linestyle='--')
+    ax[3][row].axhline(-1, color='k', linestyle='--')
 
     ax[0][0].set_title(r"$w(a)$ reconstruction", fontsize='x-large')
     ax[3][0].set_title(r"$w(z)$ reconstruction", fontsize='x-large')
@@ -288,9 +368,10 @@ colors = dict(
     desiia_h0='#1f77b4',  # for desi+ia
     desides5y='#7B0043',
     des5y='C1',
-    # arsenal_red='#EF0107',
+    arsenal_red='#EF0107',
     desi3ia_h0='#ff964f',
     desi3des5y='#caa0ff',
+    dovekie="#76cd26"
 )
 
 titles = dict(
@@ -305,51 +386,80 @@ titles = dict(
 )
 
 
-if __name__ == "__main__":
+def _delta_mb_axes(ax):
+    """Mark the DES Δm_B prior in the corner plot."""
+    ax[2].loc["delta_mb", "delta_mb"].axvline(-0.04, linestyle="--", color='k')
+    ax[2].loc["delta_mb", "delta_mb"].set_xlim(-0.1, 0.1)
+    ax[2].loc["delta_mb", "Omegam"].tick_params('x', bottom=True, labelbottom=True)
+    ax[2].loc["delta_mb", "Omegam"].set_xlabel(r"$\Omega_\mathrm{m}$", visible=True)
+
+
+def dovekie(n, single, chains):
+    """DESI DR2 + DES-Dovekie, with and without the Δm_B offset (jesi chains, paper 3)."""
+    chains = f"{chains}/jovekie"
+    cols = ["Omegam", "delta_mb"]
+    fig, ax = plot("desidr2_dovekie", n, single, False, cols=cols, color=colors['dovekie'], upper_w=1.0,
+                   label="DESI + DES-Dovekie", jesi=True, stacked=True, chains=chains)
+    fig, ax = plot("desidr2_dovekieoffset", n, single, False, fig, ax, cols=cols, color=colors['desidr2'], upper_w=1.0,
+                   label="DESI + DES-Dovekie with offset", row=1, jesi=True, chains=chains)
+    fig.suptitle("DES-Dovekie vs DES-Dovekie with offset $\\Delta m_\\mathrm{B}$, + DESI BAO", fontsize="xx-large")
+    _delta_mb_axes(ax)
+    return fig
+
+
+def des5y_offset(n, single, chains):
+    """DES-5Y with and without the Δm_B offset (PolyChord, wide prior, Zenodo layout, paper 3)."""
+    cols = ["Omegam", "delta_mb"]
+    fig, ax = plot("des5y", n, single, False, cols=cols, color=colors['des5y'], zenodo=True, upper_w=1.0,
+                   suffix="_wide", label="DES-5Y", stacked=True, chains=chains)
+    fig, ax = plot("des5yoffset", n, single, False, fig, ax, cols=cols, color=colors['desi_sdss'], zenodo=True,
+                   upper_w=1.0, suffix="_wide", label="DES-5Y with offset", row=1, chains=chains)
+    fig.suptitle("DES-5Y vs DES-5Y with offset $\\Delta m_\\mathrm{B}$", fontsize="xx-large")
+    _delta_mb_axes(ax)
+    return fig
+
+
+def polychord_vs_blackjax(n, single, chains):
+    """DESI DR2 + DES-5Y: PolyChord (Zenodo layout) vs BlackJAX with rejection sampling (jesi chains)."""
+    fig, ax = plot("desidr2_des5y", n, single, False, color='C1', label="PolyChord", zenodo=True,
+                   suffix="_wide", upper_w=1.0, chains=chains)
+    fig, ax = plot("desidr2_des5y", n, single, False, fig, ax, color=colors['dovekie'], label="BlackJAX",
+                   jesi=True, upper_w=1.0, chains=f"{chains}/rejection")
+    fig.suptitle("DESI + DES-5Y: PolyChord vs BlackJAX with rejection sampling", fontsize="xx-large")
+    return fig
+
+
+PRESETS = dict(
+    dovekie=dovekie,
+    des5y_offset=des5y_offset,
+    polychord_vs_blackjax=polychord_vs_blackjax,
+)
+
+
+def main(figure, n=20, single=False, chains="chains", show=True):
+    """Make a preset figure.
+
+    Args:
+        figure: one of dovekie, des5y_offset, polychord_vs_blackjax
+        n: number of models (1 = wCDM, 2..n = flexknots)
+        single: plot model n on its own instead of models 1..n combined
+        chains: root directory holding the chain folders
+        show: open the figure window after saving
+    """
     plt.rcParams.update({
         'axes.labelsize': 'x-large',
     })
-    name = sys.argv[1]
-    n = int(sys.argv[2])
-    try:
-        single = 'i' == sys.argv[3]
-        cobaya = 'cobaya' == sys.argv[3]
-    except IndexError:
-        single = False
-        cobaya = False
-
-    # fig, ax = plot(name, n, single, cobaya, color=colors.get(name, colors['des5y']), zenodo=True, upper_w=1.0, suffix="_wide")
-    # fig, ax = plot("desidr1", n, single, cobaya, color='k', label=r"DESI DR1", zenodo=True)
-    # fig, ax = plot("desidr2", n, single, cobaya, fig, ax, color=colors['desidr2'], label=r"DESI DR2", zenodo=True)
-    # fig, ax = plot("desi3", n, single, cobaya, color=colors['desidr2'], label=r"DESI DR2 $w\in [-3, -0.01]$", dodgy_wcdm=True)
-    # fig, ax = plot("desidr2_wide", n, single, cobaya, fig, ax, color=colors['desi3ia_h0'], label=r"DESI DR2 $w\in [-3, 1]$", upper_w=1)
-    # fig.suptitle("DESI DR2 prior comparison", fontsize="xx-large")
-    # fig, ax = plot("desidr1_pantheonplus", n, single, cobaya, color=colors['desidr1_pantheonplus'], label="DESI DR1 + Pantheon+", zenodo=True)
-    # fig, ax = plot("desidr2_pantheonplus", n, single, cobaya, color=colors['desidr2_pantheonplus'], label="DESI DR2 + Pantheon+", zenodo=True, tension=True)
-    # fig, ax = plot("desidr1_des5y", n, single, cobaya, color=colors['desidr1_des5y'], label="DESI DR1 + DES5Y", zenodo=True)
-    # fig, ax = plot("desidr2_des5y", n, single, cobaya, fig, ax, color=colors['desidr2_des5y'], label="DESI DR2 + DES5Y", zenodo=True, tension=True)
-    # cols = ["Omegam", "H0rd", "H0"]
-    # #1f77b4
-    # fig, ax = plot("desi", n, single, False, color='#58acbc', label="DESI", cols=cols)
-    # fig, ax = plot("ia", n, single, False, fig, ax, color='#d05a5c', label="Pantheon+", cols=cols)
-    # fig, ax = plot("desiia", n, single, False, fig, ax, color='C0', label="DESI & Pantheon+", cols=cols)
-    # fig.suptitle("DESI DR1 vs DESI DR2", fontsize="xx-large")
-    # fig.suptitle("DESI DR1 + Pantheon+ vs DESI DR2 + Pantheon+", fontsize="xx-large")
-    # fig.suptitle("DESI DR1 + DES5Y vs DESI DR2 + DES5Y", fontsize="xx-large")
-    # fig.suptitle("DESI DR2 + Pantheon+ prior comparison", fontsize="xx-large")
-    cols = ["Omegam", "delta_mb"]
-    fig, ax = plot("des5y", n, single, cobaya, cols=cols, color=colors['des5y'], zenodo=True, upper_w=1.0, suffix="_wide")
-    fig, ax = plot("des5yoffset", n, single, cobaya, fig, ax, cols=cols, color=colors['desidr2_des5y'], zenodo=True, upper_w=1.0, suffix="_wide")
+    fig = PRESETS[figure](n, single, chains)
     fig.tight_layout()
-    # ax[2].iloc[1, 2].remove()
-    # ax[2].iloc[2, 1].remove()
 
-    # fig.suptitle(f"{'cobaya_' if cobaya else ''}{name}_{n}{'_i' if single else ''}")
-    plotpath = Path("plots") / name
+    plotpath = Path("plots") / figure
     plotpath.mkdir(parents=True, exist_ok=True)
-    # fig.savefig(plotpath / f"desi_vs_pantheon_{n}{'_i' if single else ''}.png",
-    # fig.savefig(plotpath / f"{name}_{n}_cobaya_comparison_wa.pdf",
-    # fig.savefig(plotpath / f"{name}_DR1_comparison_{n}{'_i' if single else ''}_wa.pdf",
-    fig.savefig(plotpath / f"{name}_{n}{'_i' if single else ''}_wa.pdf",
-                bbox_inches='tight')
-    plt.show()
+    for extension in ".png", ".pdf":
+        fig.savefig(plotpath / f"{figure}_{n}{'_i' if single else ''}_wa{extension}",
+                    bbox_inches='tight')
+    if show:
+        plt.show()
+
+
+if __name__ == "__main__":
+    fire.Fire(main)
