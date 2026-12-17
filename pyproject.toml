@@ -1,0 +1,27 @@
+[project]
+name = "distances"
+version = "0.1.0"
+description = "A hand-rolled flexknot dark energy analysis: background distances, BAO and SN likelihoods, PolyChord, and tension statistics"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "matplotlib",
+    "pandas",
+    "tqdm",
+    "fire",
+    "anesthetic",
+    "fgivenx",
+    "smplotlib",
+    "pypolychord",
+    "mpi4py",
+    "flexknot",
+    "clustering",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+flexknot = { git = "https://github.com/AdamOrmondroyd/flexknot" }
+clustering = { git = "https://github.com/AdamOrmondroyd/clustering" }
