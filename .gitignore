@@ -5,3 +5,5 @@ cache/
 *.sh
 submit*
 tensions/
+# tension.py outputs
+*.npy
