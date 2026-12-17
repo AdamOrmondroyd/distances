@@ -11,17 +11,13 @@ dependencies = [
     "tqdm",
     "fire",
     "anesthetic",
-    "fgivenx",
+    "fgivenx @ git+https://github.com/handley-lab/fgivenx@skillissue",  # plot_lines returns the samples
     "smplotlib",
-    "pypolychord",
+    # "pypolychord",  # install PolyChordLite first with pip (PyPI releases are yanked)
     "mpi4py",
-    "flexknot",
-    "clustering",
+    "flexknot @ git+https://github.com/AdamOrmondroyd/flexknot",
+    "clustering @ git+https://github.com/AdamOrmondroyd/clustering",
 ]
 
 [tool.uv]
 package = false
-
-[tool.uv.sources]
-flexknot = { git = "https://github.com/AdamOrmondroyd/flexknot" }
-clustering = { git = "https://github.com/AdamOrmondroyd/clustering" }
