@@ -1,8 +1,8 @@
 import sys
 import numpy as np
 from tqdm import tqdm
-from desi import zs, di_over_rss, omegar
-from ia import zhd, zhel
+from desidr1 import zs, di_over_rss, omegar
+from ia import zhd, zhel  # stale: ia.py now has the IaLogL class, not module-level zhd/zhel
 from distances import dl
 
 

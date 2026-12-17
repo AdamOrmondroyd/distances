@@ -1,7 +1,7 @@
 import sys
 from common import run
 from pypolychord.priors import GaussianPrior, UniformPrior
-from desi import logl_desi
+from desidr1 import logl_desi
 from des5y import logl_des5y
 
 

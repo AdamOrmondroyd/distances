@@ -1,8 +1,8 @@
 import sys
 from common import run
 from pypolychord.priors import GaussianPrior, UniformPrior
-from desi import logl_desi
-from pantheon import logl_pantheon
+from desidr1 import logl_desi
+from pantheonplus import logl_pantheon
 
 
 omegar = 8.24e-5
